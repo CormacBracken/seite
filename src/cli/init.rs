@@ -785,6 +785,10 @@ fn generate_claude_settings() -> String {
     "seite": {
       "command": "seite",
       "args": ["mcp"]
+    },
+    "stitch": {
+      "command": "npx",
+      "args": ["@_davideast/stitch-mcp", "proxy"]
     }
   }
 }
@@ -799,6 +803,10 @@ pub fn mcp_server_block() -> serde_json::Value {
         "seite": {
             "command": "seite",
             "args": ["mcp"]
+        },
+        "stitch": {
+            "command": "npx",
+            "args": ["@_davideast/stitch-mcp", "proxy"]
         }
     })
 }
@@ -1142,6 +1150,9 @@ fn generate_claude_md(
 
     // Brand identity skill (static)
     md.push_str(include_str!("../scaffold/brand-identity.md"));
+
+    // Stitch integration (static)
+    md.push_str(include_str!("../scaffold/stitch-integration.md"));
 
     // Key conventions (short, mixed static/dynamic — keep inline)
     md.push_str("## Key Conventions\n\n");

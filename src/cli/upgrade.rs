@@ -133,6 +133,11 @@ const fn upgrade_steps() -> &'static [UpgradeStep] {
             label: ".gitignore dist-subdomains/ entry",
             check: check_gitignore_dist_subdomains,
         },
+        UpgradeStep {
+            introduced_in: (0, 4, 5),
+            label: "Google Stitch integration docs",
+            check: check_stitch_integration_docs,
+        },
     ]
 }
 
@@ -288,7 +293,7 @@ fn check_page_meta(root: &Path) -> Vec<UpgradeAction> {
     }]
 }
 
-/// Ensure `.claude/settings.json` has the `mcpServers.seite` block.
+/// Ensure `.claude/settings.json` has the `mcpServers.seite` and `mcpServers.stitch` blocks.
 fn check_mcp_server(root: &Path) -> Vec<UpgradeAction> {
     let path = root.join(".claude/settings.json");
 
@@ -327,11 +332,11 @@ fn check_mcp_server(root: &Path) -> Vec<UpgradeAction> {
         return vec![UpgradeAction::Create {
             path,
             content: format!("{json}\n"),
-            description: ".claude/settings.json (with MCP server)".into(),
+            description: ".claude/settings.json (with MCP servers)".into(),
         }];
     }
 
-    // File exists — check if mcpServers.seite is already there
+    // File exists — check if mcpServers.seite and mcpServers.stitch are already there
     let content = match fs::read_to_string(&path) {
         Ok(c) => c,
         Err(_) => return vec![],
@@ -341,30 +346,42 @@ fn check_mcp_server(root: &Path) -> Vec<UpgradeAction> {
         Err(_) => return vec![], // malformed JSON, don't touch it
     };
 
-    // Check if mcpServers.seite already exists
-    if settings.pointer("/mcpServers/seite").is_some() {
+    let needs_seite = settings.pointer("/mcpServers/seite").is_none();
+    let needs_stitch = settings.pointer("/mcpServers/stitch").is_none();
+
+    if !needs_seite && !needs_stitch {
         return vec![];
     }
 
-    // Merge: add mcpServers block
+    // Merge: add missing mcpServers entries
     let mcp_block = crate::cli::init::mcp_server_block();
 
     let mut additions = Vec::new();
 
     if let Some(existing_mcp) = settings.get_mut("mcpServers") {
-        // mcpServers exists but no "seite" key — add it
+        // mcpServers exists but missing one or both entries
         if let Some(obj) = existing_mcp.as_object_mut() {
-            obj.insert(
-                "seite".to_string(),
-                mcp_block.get("seite").cloned().unwrap_or_default(),
-            );
-            additions.push("Added mcpServers.seite to .claude/settings.json".into());
+            if needs_seite {
+                obj.insert(
+                    "seite".to_string(),
+                    mcp_block.get("seite").cloned().unwrap_or_default(),
+                );
+                additions.push("Added mcpServers.seite to .claude/settings.json".into());
+            }
+            if needs_stitch {
+                obj.insert(
+                    "stitch".to_string(),
+                    mcp_block.get("stitch").cloned().unwrap_or_default(),
+                );
+                additions.push("Added mcpServers.stitch to .claude/settings.json".into());
+            }
         }
     } else {
         // No mcpServers at all — add the whole block
         if let Some(obj) = settings.as_object_mut() {
             obj.insert("mcpServers".to_string(), mcp_block);
             additions.push("Added mcpServers.seite to .claude/settings.json".into());
+            additions.push("Added mcpServers.stitch to .claude/settings.json".into());
         }
     }
 
@@ -796,6 +813,31 @@ fn check_gitignore_dist_subdomains(root: &Path) -> Vec<UpgradeAction> {
     }]
 }
 
+/// Ensure CLAUDE.md mentions Google Stitch integration.
+fn check_stitch_integration_docs(root: &Path) -> Vec<UpgradeAction> {
+    let path = root.join("CLAUDE.md");
+    if !path.exists() {
+        return vec![];
+    }
+
+    let content = match fs::read_to_string(&path) {
+        Ok(c) => c,
+        Err(_) => return vec![],
+    };
+
+    if content.contains("Google Stitch") || content.contains("stitch-mcp") {
+        return vec![];
+    }
+
+    let section = concat!("\n", include_str!("../scaffold/stitch-integration.md"),);
+
+    vec![UpgradeAction::Append {
+        path,
+        content: section.to_string(),
+        description: "CLAUDE.md (added Google Stitch integration section)".into(),
+    }]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -989,7 +1031,33 @@ mod tests {
     }
 
     #[test]
-    fn test_check_mcp_server_already_has_seite() {
+    fn test_check_mcp_server_already_has_both() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let claude_dir = tmp.path().join(".claude");
+        fs::create_dir_all(&claude_dir).unwrap();
+        let settings = serde_json::json!({
+            "mcpServers": {
+                "seite": {
+                    "command": "seite",
+                    "args": ["mcp"]
+                },
+                "stitch": {
+                    "command": "npx",
+                    "args": ["@_davideast/stitch-mcp", "proxy"]
+                }
+            }
+        });
+        fs::write(
+            claude_dir.join("settings.json"),
+            serde_json::to_string_pretty(&settings).unwrap(),
+        )
+        .unwrap();
+        let actions = check_mcp_server(tmp.path());
+        assert!(actions.is_empty());
+    }
+
+    #[test]
+    fn test_check_mcp_server_has_seite_but_not_stitch() {
         let tmp = tempfile::TempDir::new().unwrap();
         let claude_dir = tmp.path().join(".claude");
         fs::create_dir_all(&claude_dir).unwrap();
@@ -1007,7 +1075,16 @@ mod tests {
         )
         .unwrap();
         let actions = check_mcp_server(tmp.path());
-        assert!(actions.is_empty());
+        assert_eq!(actions.len(), 1);
+        match &actions[0] {
+            UpgradeAction::MergeJson {
+                merged, additions, ..
+            } => {
+                assert!(merged.pointer("/mcpServers/stitch").is_some());
+                assert!(additions.iter().any(|a| a.contains("stitch")));
+            }
+            _ => panic!("expected MergeJson"),
+        }
     }
 
     #[test]
